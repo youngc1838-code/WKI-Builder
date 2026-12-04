@@ -1,22 +1,5 @@
 import { AnnotationPreview } from './ImageEditor.jsx'
-
-function imageFilesFromClipboard(data) {
-  const files = []
-  for (const item of data?.items ? [...data.items] : []) {
-    if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
-      const file = item.getAsFile()
-      if (file) files.push(file)
-    }
-  }
-  if (files.length) return files
-  return [...(data?.files || [])].filter((file) => String(file.type || '').startsWith('image/'))
-}
-
-function pasteTargetIsText(target) {
-  if (!target) return false
-  const name = target.tagName
-  return name === 'INPUT' || name === 'TEXTAREA' || name === 'SELECT' || target.isContentEditable
-}
+import { longPressHandlers } from './longPress.js'
 
 function ImageGallery({
   label,
@@ -30,25 +13,19 @@ function ImageGallery({
   onTrim,
   onRemove,
   onCaption,
+  onReorder,
   onContextMenu,
-  showCalloutIndex = true,
+  compact,
 }) {
   const photos = images || []
 
-  function handlePaste(event) {
-    if (locked || pasteTargetIsText(event.target)) return
-    const files = imageFilesFromClipboard(event.clipboardData)
-    if (!files.length) return
-    event.preventDefault()
-    onAddFiles(files)
+  function handleFiles(fileList) {
+    if (locked || !onAddFiles) return
+    onAddFiles(fileList)
   }
 
   return (
-    <div
-      className="image-block"
-      tabIndex={locked ? undefined : 0}
-      onPaste={handlePaste}
-    >
+    <div className={compact ? 'image-block is-compact' : 'image-block'}>
       <div className="image-block-heading">
         <strong>{label}</strong>
         {locked ? null : (
@@ -57,9 +34,10 @@ function ImageGallery({
             <input
               type="file"
               accept="image/*"
+              capture="environment"
               multiple
               onChange={(event) => {
-                onAddFiles(event.target.files)
+                handleFiles(event.target.files)
                 event.target.value = ''
               }}
             />
@@ -67,78 +45,91 @@ function ImageGallery({
         )}
       </div>
       {hint ? <p className="field-hint">{hint}</p> : null}
-      {locked ? null : (
-        <p className="field-hint">Click this section, then paste an image.</p>
-      )}
-      {photos.length === 0 ? (
-        <p className="image-empty">No photos yet. Use Add images, or click here and paste.</p>
-      ) : (
-        <div className="image-list">
-          {photos.map((image) => (
-            <figure
-              key={image.attachmentId || image.id}
-              className="image-card"
-              onContextMenu={(event) => {
+      <div
+        className="image-drop"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault()
+          handleFiles(event.dataTransfer.files)
+        }}
+      >
+        {photos.length === 0 ? (
+          <p className="image-empty">Drop photos here, take one, or choose files.</p>
+        ) : (
+          <div className="image-list">
+            {photos.map((image, index) => {
+              const press = longPressHandlers((event) => {
                 if (locked || !imageUrls[image.id]) return
-                event.preventDefault()
-                onContextMenu(event, image.attachmentId)
-              }}
-            >
-              {imageUrls[image.id] ? (
-                <AnnotationPreview
-                  src={imageUrls[image.id]}
-                  annotations={image.annotations || []}
-                  alt={image.caption || label}
-                />
-              ) : (
-                <div className="image-missing">
-                  {imagesReady ? 'This photo is not in browser storage.' : 'Loading photo…'}
-                </div>
-              )}
-              {imageUrls[image.id] && !locked ? (
-                <button type="button" className="btn btn-secondary" onClick={() => onEdit(image.attachmentId)}>
-                  Add balloons
-                </button>
-              ) : null}
-              {imageUrls[image.id] && !locked ? (
-                <button type="button" className="btn btn-secondary" onClick={() => onTrim(image.attachmentId)}>
-                  Trim photo
-                </button>
-              ) : null}
-              {showCalloutIndex && (image.annotations || []).some((item) => item.type === 'callout') ? (
-                <ol className="callout-index">
-                  {(image.annotations || [])
-                    .filter((item) => item.type === 'callout')
-                    .map((item) => (
-                      <li key={item.id}>
-                        <strong>{item.number}.</strong>
-                        {item.text.trim() ? ` ${item.text.trim()}` : ''}
-                      </li>
-                    ))}
-                </ol>
-              ) : null}
-              <label className="field">
-                <span className="field-label">Caption</span>
-                <input
-                  value={image.caption || ''}
-                  readOnly={locked}
-                  placeholder="What should the technician notice?"
-                  onChange={(event) => onCaption(image.attachmentId, event.target.value)}
-                />
-              </label>
-              {locked ? null : (
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  onClick={() => onRemove(image.attachmentId, image.id)}
+                event.preventDefault?.()
+                onContextMenu?.(event, image.attachmentId)
+              })
+              return (
+                <figure
+                  key={image.attachmentId || image.id}
+                  className="image-card"
+                  draggable={!locked && Boolean(onReorder)}
+                  onDragStart={(event) => {
+                    event.dataTransfer.setData('text/photo-index', String(index))
+                    event.dataTransfer.effectAllowed = 'move'
+                  }}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => {
+                    event.preventDefault()
+                    const from = Number(event.dataTransfer.getData('text/photo-index'))
+                    if (Number.isInteger(from)) onReorder?.(from, index)
+                  }}
+                  onContextMenu={(event) => {
+                    if (locked || !imageUrls[image.id]) return
+                    event.preventDefault()
+                    onContextMenu(event, image.attachmentId)
+                  }}
+                  {...press}
                 >
-                  Remove image
-                </button>
-              )}
-            </figure>
-          ))}
-        </div>
-      )}
+                  {imageUrls[image.id] ? (
+                    <AnnotationPreview
+                      src={imageUrls[image.id]}
+                      annotations={image.annotations || []}
+                      alt={image.caption || label}
+                    />
+                  ) : (
+                    <div className="image-missing">
+                      {imagesReady ? 'This photo is not in browser storage.' : 'Loading photo…'}
+                    </div>
+                  )}
+                  {imageUrls[image.id] && !locked ? (
+                    <button type="button" className="btn btn-secondary" onClick={() => onEdit(image.attachmentId)}>
+                      Edit annotations
+                    </button>
+                  ) : null}
+                  {imageUrls[image.id] && !locked ? (
+                    <button type="button" className="btn btn-secondary" onClick={() => onTrim(image.attachmentId)}>
+                      Trim photo
+                    </button>
+                  ) : null}
+                  <label className="field">
+                    <span className="field-label">Caption</span>
+                    <input
+                      value={image.caption || ''}
+                      readOnly={locked}
+                      placeholder="What should the technician notice?"
+                      onChange={(event) => onCaption(image.attachmentId, event.target.value)}
+                    />
+                  </label>
+                  {locked ? null : (
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={() => onRemove(image.attachmentId, image.id)}
+                    >
+                      Remove image
+                    </button>
+                  )}
+                </figure>
+              )
+            })}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

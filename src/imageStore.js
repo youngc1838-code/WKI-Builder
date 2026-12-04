@@ -1,7 +1,7 @@
-// The desktop app stores photo files in the WKI Data folder.
-// A browser visit stores them in IndexedDB.
-// The work instruction only remembers each photo's id.
+// Photo files are stored in IndexedDB, a file drawer built into the browser.
+// The work instruction itself stays in localStorage and only remembers each photo's id.
 // Removing a photo from a step does not delete the file, so an unsaved edit cannot erase it.
+// The desktop app uses /api/images in the WKI data folder instead.
 
 import { usesFileStore } from './storage.js'
 
@@ -57,7 +57,7 @@ export async function listImageIds() {
     const response = await fetch('/api/images')
     if (!response.ok) throw new Error('Could not list the photos.')
     const payload = await response.json()
-    return (payload.ids || []).map((id) => String(id))
+    return (payload.ids || []).map((key) => String(key))
   }
   const db = await openDb()
   try {

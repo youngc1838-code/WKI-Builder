@@ -1,0 +1,14 @@
+---
+description: Apply WKI Builder updates only to the desktop shortcut app, not the local Vite web host.
+alwaysApply: true
+---
+
+# Desktop WKI Builder only
+
+The user launches WKI Builder from `\\CobraDC\Home_Directories\CJY\Desktop\WKI Builder.lnk`, which opens the packaged Electron app at `Desktop\WKI\App\win-unpacked\WKI Builder.exe`. They do not use the locally hosted Vite web app.
+
+When applying UI or data changes:
+
+- Edit source in this repo, then `npm run build` and replace `Desktop\WKI\App\win-unpacked\resources\dist`.
+- Do not treat `npm run dev` / localhost as the place they work.
+- Keep Data-folder persistence (`Desktop\WKI\Data`, `/api/documents`, `/api/images`, `/api/backups`).

@@ -30,9 +30,8 @@ function Dashboard({ documents, onOpen, onCreate, onDelete }) {
       <div className="page-heading">
         <h2>Documents</h2>
         <p>
-          Saved work instructions and SOPs. Rows marked Sample are example data.
-          Released revisions stay locked. Create a revision when the work changes
-          so the released copy is not overwritten.
+          Work instructions written for first-time operators. Released revisions stay locked.
+          Create a revision when the work changes so the released copy is not overwritten.
         </p>
       </div>
 
@@ -84,57 +83,40 @@ function Dashboard({ documents, onOpen, onCreate, onDelete }) {
             : 'No documents match this search or filter.'}
         </p>
       ) : (
-        <div className="table-wrap">
-          <table className="doc-table">
-            <thead>
-              <tr>
-                <th>Document</th>
-                <th>Type</th>
-                <th>Department</th>
-                <th>Status</th>
-                <th>Updated</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((doc) => (
-                <tr key={doc.id}>
-                  <td>
-                    <button
-                      type="button"
-                      className="doc-open"
-                      aria-label={`Open ${doc.documentNumber || 'untitled document'} ${doc.title || 'untitled'}`}
-                      onClick={() => onOpen(doc)}
-                    >
-                      <span className="doc-number">
-                        {doc.documentNumber || 'No number'} · Rev {doc.revision || '—'}
-                      </span>
-                      <span className="doc-title">
-                        {doc.title || 'Untitled'}
-                        {doc.isSample ? <span className="sample-tag">Sample</span> : null}
-                      </span>
-                      {doc.partNumber ? <span className="doc-part">{doc.partNumber}</span> : null}
-                    </button>
-                  </td>
-                  <td>{doc.documentType}</td>
-                  <td>{doc.department || '—'}</td>
-                  <td>
-                    <span className={statusClass(doc.status)}>{doc.status}</span>
-                  </td>
-                  <td>{formatWhen(doc.updatedAt)}</td>
-                  <td>
-                    <div className="row-actions">
-                      {doc.status === 'Draft' ? (
-                        <button type="button" className="btn btn-danger" onClick={() => onDelete(doc)}>
-                          Delete
-                        </button>
-                      ) : null}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="doc-card-grid">
+          {visible.map((doc) => (
+            <article key={doc.id} className="doc-card">
+              <div className="doc-card-top">
+                <span className={statusClass(doc.status)}>{doc.status}</span>
+                {doc.isSample ? <span className="sample-tag">Sample</span> : null}
+              </div>
+              <p className="doc-number">
+                {doc.documentNumber || 'No number'} · Rev {doc.revision || '—'}
+              </p>
+              <h3 className="doc-title">{doc.title || 'Untitled'}</h3>
+              <p className="doc-part">
+                {doc.documentType}
+                {doc.department ? ` · ${doc.department}` : ''}
+                {doc.partNumber ? ` · ${doc.partNumber}` : ''}
+              </p>
+              <p className="updated-line">Updated {formatWhen(doc.updatedAt)}</p>
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  aria-label={`Open ${doc.documentNumber} ${doc.title}`}
+                  onClick={() => onOpen(doc)}
+                >
+                  Open
+                </button>
+                {doc.status === 'Draft' ? (
+                  <button type="button" className="btn btn-danger" onClick={() => onDelete(doc)}>
+                    Delete
+                  </button>
+                ) : null}
+              </div>
+            </article>
+          ))}
         </div>
       )}
     </section>

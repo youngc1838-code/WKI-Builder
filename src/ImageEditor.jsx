@@ -5,63 +5,29 @@ import {
   ANNOTATION_COLORS,
   LINE_THICKNESS,
   annotationFromDrag,
-  CALLOUT_BLUE,
-  TOOL_BALLOON,
-  calloutMetrics,
   contentFrame,
   createPlacedAnnotation,
   geometry,
+  nextMarkNumber,
   normalizeAnnotations,
-  placeBalloonAnchor,
   remapAnnotations,
   resolveAnnotations,
 } from './annotations.js'
 import { loadHtmlImage, renderComposite } from './composite.js'
 import CropDialog from './CropDialog.jsx'
-import { capitalizeSentences } from './textCase.js'
 
 const TOOLS = [
   { id: 'select', label: 'Select' },
   { id: 'arrow', label: 'Arrow' },
   { id: 'rect', label: 'Rectangle' },
   { id: 'ellipse', label: 'Circle' },
-  { id: 'text', label: 'Text' },
+  { id: 'text', label: 'Label' },
   { id: 'callout', label: 'Callout' },
   { id: 'balloon', label: 'Balloon' },
 ]
 
 function clone(value) {
   return structuredClone(value)
-}
-
-function balloonPartNote(item, bomLines, tools) {
-  if (item.toolId) {
-    const tool = (tools || []).find((entry) => entry.id === item.toolId)
-    const name = tool?.identifier ? ` stays with ${tool.identifier}.` : ' stays with that tool.'
-    return `Orange balloon ${item.number}${name} It shows the number only.`
-  }
-  const part = (bomLines || []).find((line) => line.id === item.bomLineId)
-  const name = part?.partNumber ? ` stays with ${part.partNumber}.` : ' stays with that part.'
-  return `Balloon ${item.number}${name} It shows the number only. Use Text to write on the photo.`
-}
-
-function withBomNumbers(items, bomLines, tools) {
-  const parts = new Map((bomLines || []).map((line) => [line.id, line]))
-  const toolMap = new Map((tools || []).map((tool) => [tool.id, tool]))
-  return items.map((item) => {
-    if (item.type !== 'callout') return item
-    if (item.bomLineId) {
-      const line = parts.get(item.bomLineId)
-      if (!line) return item
-      return { ...item, number: line.balloon, text: '', color: CALLOUT_BLUE }
-    }
-    if (item.toolId) {
-      const tool = toolMap.get(item.toolId)
-      if (!tool) return item
-      return { ...item, number: tool.balloon, text: '', color: TOOL_BALLOON }
-    }
-    return item
-  })
 }
 
 function annotationIdFrom(node) {
@@ -82,7 +48,7 @@ function isHandle(node) {
   return false
 }
 
-function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, onSave, onTrimmed }) {
+function ImageEditor({ src, annotations, onCancel, onSave, onTrimmed, parts = [], tools = [] }) {
   const frameRef = useRef(null)
   const transformerRef = useRef(null)
   const nodeRefs = useRef({})
@@ -97,8 +63,7 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
   const [loadError, setLoadError] = useState('')
   const [items, setItems] = useState([])
   const [tool, setTool] = useState('select')
-  const [balloonTarget, setBalloonTarget] = useState(null)
-  const [color, setColor] = useState(CALLOUT_BLUE)
+  const [color, setColor] = useState(ANNOTATION_COLORS[0].value)
   const [stroke, setStroke] = useState(LINE_THICKNESS[1].value)
   const [selectedId, setSelectedId] = useState(null)
   const [zoom, setZoom] = useState(1)
@@ -110,17 +75,14 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
   const [message, setMessage] = useState('')
   const [menu, setMenu] = useState(null)
   const [trimming, setTrimming] = useState(false)
+  const longPressRef = useRef(0)
 
   useEffect(() => {
     let cancelled = false
     loadHtmlImage(src)
       .then((image) => {
         if (cancelled) return
-        const resolved = withBomNumbers(
-          resolveAnnotations(annotations, image.naturalWidth, image.naturalHeight),
-          bomLines,
-          tools,
-        )
+        const resolved = resolveAnnotations(annotations, image.naturalWidth, image.naturalHeight)
         annotationsRef.current = resolved
         initialJsonRef.current = JSON.stringify(resolved)
         setItems(resolved)
@@ -308,42 +270,21 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
     }
   }
 
-  function makeCallout(point, extra = {}, color = CALLOUT_BLUE) {
-    const anchor = placeBalloonAnchor(point, imageWidth, imageHeight)
-    return createPlacedAnnotation(
-      'callout',
-      { x: anchor.x, y: anchor.y },
-      annotationsRef.current,
-      { color, stroke },
-      { ...extra, tipX: anchor.tipX, tipY: anchor.tipY },
-    )
-  }
-
-  function placeBalloon(point, target) {
-    if (!point || !target) return
-    if (target.kind === 'tool') {
-      const toolItem = (tools || []).find((item) => item.id === target.id)
-      if (!toolItem) return
-      const created = makeCallout(
-        point,
-        { number: toolItem.balloon, text: '', toolId: toolItem.id },
-        TOOL_BALLOON,
-      )
-      if (!created) return
-      replace([...annotationsRef.current, created])
-      setSelectedId(created.id)
-      return
-    }
-    const line = (bomLines || []).find((item) => item.id === target.id)
-    if (!line) return
-    const created = makeCallout(point, { number: line.balloon, text: '', bomLineId: line.id })
-    if (!created) return
-    replace([...annotationsRef.current, created])
-    setSelectedId(created.id)
+  function clearLongPress() {
+    if (longPressRef.current) window.clearTimeout(longPressRef.current)
+    longPressRef.current = 0
   }
 
   function onPointerDown(event) {
     setMenu(null)
+    clearLongPress()
+    const native = event.evt
+    if (native && (native.pointerType === 'touch' || native.type === 'touchstart')) {
+      longPressRef.current = window.setTimeout(() => {
+        drawingRef.current = null
+        openMenu(event)
+      }, 520)
+    }
     if (event.evt && event.evt.button !== 0) return
     if (isHandle(event.target)) return
     const hitId = annotationIdFrom(event.target)
@@ -360,19 +301,31 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
       drawingRef.current = { kind: 'pan', startX: event.evt.clientX, startY: event.evt.clientY, pan: { ...pan } }
       return
     }
-    if (tool === 'balloon') {
-      placeBalloon(point, balloonTarget)
-      return
-    }
     if (tool === 'callout' || tool === 'text') {
-      const created =
-        tool === 'callout'
-          ? makeCallout(point)
-          : createPlacedAnnotation(tool, point, annotationsRef.current, { color, stroke })
+      const created = createPlacedAnnotation(tool, point, annotationsRef.current, { color, stroke })
       if (!created) return
       replace([...annotationsRef.current, created])
       setSelectedId(created.id)
       setTool('select')
+      return
+    }
+    if (tool === 'balloon') {
+      const next = {
+        type: 'balloon',
+        x: point.x,
+        y: point.y,
+        x2: point.x,
+        y2: point.y,
+        number: nextMarkNumber(annotationsRef.current),
+        size: 3.2,
+        color,
+        stroke,
+        text: '',
+      }
+      drawingRef.current = { kind: 'draw' }
+      draftRef.current = next
+      setDraft(next)
+      setSelectedId(null)
       return
     }
     const next = { type: tool, x: point.x, y: point.y, x2: point.x, y2: point.y, w: 0, h: 0, color, stroke }
@@ -383,6 +336,10 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
   }
 
   function onPointerMove(event) {
+    if (longPressRef.current && event.evt) {
+      const drawing = drawingRef.current
+      if (drawing?.kind === 'pan' || drawing?.kind === 'draw') clearLongPress()
+    }
     const drawing = drawingRef.current
     if (!drawing) return
     if (drawing.kind === 'pan') {
@@ -396,18 +353,22 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
     if (!point) return
     const current = draftRef.current
     if (!current) return
-    const next = {
-      ...current,
-      x2: point.x,
-      y2: point.y,
-      w: point.x - current.x,
-      h: point.y - current.y,
-    }
+    const next =
+      current.type === 'balloon'
+        ? { ...current, x: point.x, y: point.y }
+        : {
+            ...current,
+            x2: point.x,
+            y2: point.y,
+            w: point.x - current.x,
+            h: point.y - current.y,
+          }
     draftRef.current = next
     setDraft(next)
   }
 
   function onPointerUp() {
+    clearLongPress()
     const drawing = drawingRef.current
     drawingRef.current = null
     if (!drawing || drawing.kind !== 'draw') return
@@ -483,29 +444,9 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
 
   function moveCenter(id, x, y, record) {
     const previous = dragBeforeRef.current || annotationsRef.current
-    const origin = previous.find((item) => item.id === id)
-    const { radius } = origin?.type === 'callout' ? calloutMetrics(imageWidth, imageHeight) : { radius: 0 }
-    const nextX = origin?.type === 'callout' ? Math.min(imageWidth - radius, Math.max(radius, x)) : x
-    const nextY = origin?.type === 'callout' ? Math.min(imageHeight - radius, Math.max(radius, y)) : y
     const next = annotationsRef.current.map((item) =>
       item.id === id
-        ? { ...item, x: (nextX / imageWidth) * 100, y: (nextY / imageHeight) * 100 }
-        : item,
-    )
-    if (record) replace(next, previous)
-    else {
-      annotationsRef.current = next
-      setItems(next)
-    }
-  }
-
-  function moveTip(id, x, y, record) {
-    const previous = dragBeforeRef.current || annotationsRef.current
-    const tipX = Math.min(imageWidth, Math.max(0, x))
-    const tipY = Math.min(imageHeight, Math.max(0, y))
-    const next = annotationsRef.current.map((item) =>
-      item.id === id
-        ? { ...item, tipX: (tipX / imageWidth) * 100, tipY: (tipY / imageHeight) * 100 }
+        ? { ...item, x: (x / imageWidth) * 100, y: (y / imageHeight) * 100 }
         : item,
     )
     if (record) replace(next, previous)
@@ -532,12 +473,7 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
   return portal(
     <EditorShell
       tool={tool}
-      setTool={(next) => {
-        if (next === 'balloon' && !balloonTarget && bomLines[0]) {
-          setBalloonTarget({ kind: 'part', id: bomLines[0].id })
-        }
-        setTool(next)
-      }}
+      setTool={setTool}
       color={color}
       stroke={stroke}
       onColor={(value) => {
@@ -617,7 +553,6 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
                     onArrowMove={(dx, dy, record) => moveArrow(item.id, dx, dy, record)}
                     onBoxMove={(x, y, record) => moveBox(item.id, x, y, record)}
                     onCenterMove={(x, y, record) => moveCenter(item.id, x, y, record)}
-                    onTipMove={(x, y, record) => moveTip(item.id, x, y, record)}
                     onEndpoint={(which, x, y, record) => {
                       const previous = dragBeforeRef.current || annotationsRef.current
                       const origin = previous.find((entry) => entry.id === item.id)
@@ -652,69 +587,13 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
           </Stage>
         </div>
         <aside className="annotation-side">
-          <h4>Add a balloon</h4>
-          <p className="markup-note">
-            Choose a part or a tool, then click it in the photo. Part balloons are blue. Tool balloons are
-            orange. Drag the balloon, or drag the leader point onto the item.
-          </p>
-          {bomLines.length === 0 ? (
-            <p className="markup-note">Import a bill of materials before ballooning a part.</p>
-          ) : (
-            <ul className="callout-index">
-              {bomLines.map((line) => (
-                <li key={line.id}>
-                  <button
-                    type="button"
-                    className={
-                      tool === 'balloon' && balloonTarget?.kind === 'part' && balloonTarget.id === line.id
-                        ? 'markup-select selected'
-                        : 'markup-select'
-                    }
-                    onClick={() => {
-                      setBalloonTarget({ kind: 'part', id: line.id })
-                      setTool('balloon')
-                    }}
-                  >
-                    {line.balloon}. {line.partNumber || 'Part'}
-                    {line.description ? ` · ${line.description}` : ''}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {(tools || []).length === 0 ? (
-            <p className="markup-note">Add tools to the master list before ballooning a tool.</p>
-          ) : (
-            <ul className="callout-index">
-              {tools.map((toolItem) => (
-                <li key={toolItem.id}>
-                  <button
-                    type="button"
-                    className={
-                      tool === 'balloon' && balloonTarget?.kind === 'tool' && balloonTarget.id === toolItem.id
-                        ? 'markup-select selected'
-                        : 'markup-select'
-                    }
-                    onClick={() => {
-                      setBalloonTarget({ kind: 'tool', id: toolItem.id })
-                      setTool('balloon')
-                    }}
-                  >
-                    Tool {toolItem.balloon}. {toolItem.identifier || 'Tool'}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
           <h4>Selected mark</h4>
           {selected?.type === 'text' ? (
             <label className="field">
-              <span className="field-label">Text</span>
+              <span className="field-label">Label text</span>
               <input
                 value={selected.text}
-                onChange={(event) =>
-                  patchSelected({ text: capitalizeSentences(event.target.value) }, false)
-                }
+                onChange={(event) => patchSelected({ text: event.target.value }, false)}
                 onBlur={() => {
                   if (dragBeforeRef.current) {
                     replace(annotationsRef.current, dragBeforeRef.current)
@@ -727,10 +606,97 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
               />
             </label>
           ) : null}
+          {selected?.type === 'balloon' ? (
+            <>
+              <p className="markup-note">
+                Drag the balloon to change the leader length. Drag the arrow tip to point at a different
+                feature.
+              </p>
+              <label className="field">
+                <span className="field-label">Balloon number</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="999"
+                  value={selected.number}
+                  onChange={(event) => {
+                    const number = Number(event.target.value)
+                    if (!Number.isInteger(number) || number < 1 || number > 999) return
+                    patchSelected({ number, bomLineId: '', toolId: '' }, false)
+                  }}
+                  onFocus={() => {
+                    dragBeforeRef.current = clone(annotationsRef.current)
+                  }}
+                  onBlur={() => {
+                    if (dragBeforeRef.current) {
+                      replace(annotationsRef.current, dragBeforeRef.current)
+                      dragBeforeRef.current = null
+                    }
+                  }}
+                />
+              </label>
+              {parts.length ? (
+                <label className="field">
+                  <span className="field-label">Part from the bill of materials</span>
+                  <select
+                    value={selected.bomLineId || ''}
+                    onChange={(event) => {
+                      const id = event.target.value
+                      const part = parts.find((item) => item.id === id)
+                      patchSelected(
+                        part
+                          ? { bomLineId: part.id, toolId: '', number: part.balloon, color: '#0e4d7b' }
+                          : { bomLineId: '' },
+                        true,
+                      )
+                    }}
+                  >
+                    <option value="">Not linked</option>
+                    {parts.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.balloon}. {item.partNumber || 'Part'}
+                        {item.description ? ` — ${item.description}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {tools.length ? (
+                <label className="field">
+                  <span className="field-label">Tool from the master list</span>
+                  <select
+                    value={selected.toolId || ''}
+                    onChange={(event) => {
+                      const id = event.target.value
+                      const toolItem = tools.find((item) => item.id === id)
+                      patchSelected(
+                        toolItem
+                          ? { toolId: toolItem.id, bomLineId: '', number: toolItem.balloon, color: '#c2410c' }
+                          : { toolId: '' },
+                        true,
+                      )
+                    }}
+                  >
+                    <option value="">Not linked</option>
+                    {tools.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.balloon}. {item.identifier || 'Tool'}
+                        {item.description ? ` — ${item.description}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+            </>
+          ) : null}
+          {tool === 'balloon' && !selected ? (
+            <p className="markup-note">
+              Click the feature on the photo, then drag. The balloon stays at the pointer and the arrow stays
+              on the feature. You can stretch or shorten the line after you place it.
+            </p>
+          ) : null}
           {selected?.type === 'callout' ? (
-            selected.bomLineId || selected.toolId ? (
-              <p className="markup-note">{balloonPartNote(selected, bomLines, tools)}</p>
-            ) : (
+            <>
               <label className="field">
                 <span className="field-label">Callout number</span>
                 <input
@@ -754,9 +720,27 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
                   }}
                 />
               </label>
-            )
+              <label className="field">
+                <span className="field-label">Description</span>
+                <textarea
+                  rows={3}
+                  value={selected.text}
+                  placeholder="What this number points to"
+                  onChange={(event) => patchSelected({ text: event.target.value }, false)}
+                  onFocus={() => {
+                    dragBeforeRef.current = clone(annotationsRef.current)
+                  }}
+                  onBlur={() => {
+                    if (dragBeforeRef.current) {
+                      replace(annotationsRef.current, dragBeforeRef.current)
+                      dragBeforeRef.current = null
+                    }
+                  }}
+                />
+              </label>
+            </>
           ) : null}
-          {selected && selected.type !== 'text' && selected.type !== 'callout' ? (
+          {selected && selected.type !== 'text' && selected.type !== 'callout' && selected.type !== 'balloon' ? (
             <p className="markup-note">Drag the mark to move it. Drag a handle to resize it.</p>
           ) : null}
           {!selected ? (
@@ -801,9 +785,7 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
                 .map((item) => (
                   <li key={item.id}>
                     <button type="button" className="markup-select" onClick={() => setSelectedId(item.id)}>
-                      {item.bomLineId
-                        ? `Balloon ${item.number}`
-                        : `Callout ${item.number}`}
+                      {item.number}. {item.text.trim() || 'No description yet'}
                     </button>
                   </li>
                 ))}
@@ -832,7 +814,7 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
           }}
           onAddCallout={() => {
             if (!menu.point) return
-            const created = makeCallout(menu.point)
+            const created = createPlacedAnnotation('callout', menu.point, annotationsRef.current, { color, stroke })
             if (!created) return
             replace([...annotationsRef.current, created])
             setSelectedId(created.id)
@@ -841,19 +823,13 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
           }}
           onAddBalloon={() => {
             if (!menu.point) return
-            placeBalloon(menu.point, balloonTarget)
-            setMenu(null)
-          }}
-          onAddText={() => {
-            if (!menu.point) return
-            const created = createPlacedAnnotation('text', menu.point, annotationsRef.current, { color, stroke })
+            const created = createPlacedAnnotation('balloon', menu.point, annotationsRef.current, { color, stroke })
             if (!created) return
             replace([...annotationsRef.current, created])
             setSelectedId(created.id)
             setTool('select')
             setMenu(null)
           }}
-          balloonReady={Boolean(balloonTarget)}
           onFit={() => {
             setZoom(1)
             setPan({ x: 0, y: 0 })
@@ -870,7 +846,7 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
         <CropDialog
           src={src}
           title="Trim photo"
-          detail="Drag any edge, including the bottom, to trim. A studio background replaces the bench. Marks stay with the area you keep."
+          detail="Drag the frame edges to cut the photo. The frame starts active, so you do not need to click the photo first. Marks stay with the area you keep."
           onCancel={() => setTrimming(false)}
           onUseWhole={() => setTrimming(false)}
           onApply={applyTrim}
@@ -881,31 +857,16 @@ function ImageEditor({ src, annotations, bomLines = [], tools = [], onCancel, on
 }
 
 function markLabel(item) {
-  if (item.type === 'callout') {
-    if (item.toolId) return `Tool balloon ${item.number}`
-    return item.bomLineId ? `Balloon ${item.number}` : `Callout ${item.number}`
-  }
-  if (item.type === 'text') return `Text. ${item.text.trim() || 'Text'}`
+  if (item.type === 'balloon') return `Balloon ${item.number}`
+  if (item.type === 'callout') return `Callout ${item.number}. ${item.text.trim() || 'No description yet'}`
+  if (item.type === 'text') return `Label. ${item.text.trim() || 'Label'}`
   if (item.type === 'arrow') return 'Arrow'
   if (item.type === 'rect') return 'Rectangle'
   if (item.type === 'ellipse') return 'Circle'
   return 'Mark'
 }
 
-function FormatMenu({
-  menu,
-  mark,
-  onColor,
-  onStroke,
-  onDelete,
-  onAddCallout,
-  onAddBalloon,
-  onAddText,
-  balloonReady,
-  onFit,
-  onTrim,
-  onClose,
-}) {
+function FormatMenu({ menu, mark, onColor, onStroke, onDelete, onAddCallout, onAddBalloon, onFit, onTrim, onClose }) {
   const menuRef = useRef(null)
   const [place, setPlace] = useState({ left: menu.x, top: menu.y })
 
@@ -957,19 +918,17 @@ function FormatMenu({
           </button>
         ))}
       </div>
-      {mark?.type === 'callout' && mark.bomLineId ? (
-        <p className="context-menu-note">
-          The balloon shows that part’s number only. Drag the balloon, or drag the leader point onto the part.
-        </p>
+      {mark?.type === 'callout' ? (
+        <p className="context-menu-note">Edit the callout number and description in the side panel.</p>
       ) : null}
-      <button type="button" onClick={onAddBalloon} disabled={!menu.point || !balloonReady}>
-        Add balloon here
-      </button>
+      {mark?.type === 'balloon' ? (
+        <p className="context-menu-note">Drag the balloon or the arrow tip to change the leader length.</p>
+      ) : null}
       <button type="button" onClick={onAddCallout} disabled={!menu.point}>
         Add callout here
       </button>
-      <button type="button" onClick={onAddText} disabled={!menu.point}>
-        Add text here
+      <button type="button" onClick={onAddBalloon} disabled={!menu.point}>
+        Add balloon here
       </button>
       <button type="button" onClick={onFit}>
         Fit photo
@@ -1038,7 +997,6 @@ function AnnotationShape({
   onArrowMove,
   onBoxMove,
   onCenterMove,
-  onTipMove,
   onEndpoint,
   onTransformEnd,
 }) {
@@ -1179,7 +1137,7 @@ function AnnotationShape({
           y={6}
           text={label}
           fontSize={box.fontSize}
-          fontStyle="normal"
+          fontStyle="bold"
           fontFamily="Segoe UI, sans-serif"
           fill="#1b2430"
           listening={false}
@@ -1187,73 +1145,115 @@ function AnnotationShape({
       </Group>
     )
   }
-  return (
-    <>
-      {box.showLeader ? (
-        <>
-          <Arrow
-            points={[box.edgeX, box.edgeY, box.tipX, box.tipY]}
-            stroke="#ffffff"
+  if (item.type === 'balloon') {
+    const head = Math.max(12, box.stroke * 3.2)
+    return (
+      <Group>
+        {box.hasLeader ? (
+          <>
+            <Arrow
+              listening={false}
+              points={[box.edgeX, box.edgeY, box.x2, box.y2]}
+              stroke="#ffffff"
+              fill="#ffffff"
+              strokeWidth={box.stroke + 4}
+              pointerLength={head + 2}
+              pointerWidth={head + 2}
+            />
+            <Arrow
+              listening={false}
+              points={[box.edgeX, box.edgeY, box.x2, box.y2]}
+              stroke={item.color}
+              fill={item.color}
+              strokeWidth={box.stroke}
+              pointerLength={head}
+              pointerWidth={head}
+            />
+          </>
+        ) : null}
+        <Group
+          {...common}
+          ref={nodeRef}
+          x={box.x}
+          y={box.y}
+          onDragEnd={(event) => onCenterMove(event.target.x(), event.target.y(), true)}
+        >
+          <Circle
+            radius={box.radius + (selected ? 4 : 0)}
+            stroke={selected ? '#0e4d7b' : undefined}
+            strokeWidth={selected ? 2 : 0}
+          />
+          <Circle radius={box.radius} fill={item.color} stroke="#ffffff" strokeWidth={3} />
+          <Text
+            text={String(item.number || '')}
+            fontSize={Math.max(12, box.radius * 0.9)}
+            fontStyle="bold"
+            fontFamily="Segoe UI, sans-serif"
             fill="#ffffff"
-            strokeWidth={box.leaderWidth + Math.max(1.5, box.leaderWidth * 0.7)}
-            pointerLength={box.head + 1}
-            pointerWidth={box.head + 1}
-            lineCap="round"
+            width={box.radius * 2}
+            offsetX={box.radius}
+            offsetY={Math.max(12, box.radius * 0.9) / 2}
+            align="center"
             listening={false}
           />
-          <Arrow
-            points={[box.edgeX, box.edgeY, box.tipX, box.tipY]}
-            stroke={item.color}
-            fill={item.color}
-            strokeWidth={box.leaderWidth}
-            pointerLength={box.head}
-            pointerWidth={box.head}
-            lineCap="round"
-            listening={false}
+        </Group>
+        {selected ? (
+          <Circle
+            name="handle"
+            x={box.x2}
+            y={box.y2}
+            radius={7 / scale}
+            fill="#ffffff"
+            stroke="#0e4d7b"
+            strokeWidth={2 / scale}
+            draggable
+            onDragStart={onDragStart}
+            onDragEnd={(event) => onEndpoint('end', event.target.x(), event.target.y(), true)}
           />
-        </>
-      ) : null}
-      <Group
-        {...common}
-        ref={nodeRef}
-        x={box.x}
-        y={box.y}
-        onDragMove={(event) => onCenterMove(event.target.x(), event.target.y(), false)}
-        onDragEnd={(event) => onCenterMove(event.target.x(), event.target.y(), true)}
-      >
-        <Circle radius={box.radius + (selected ? 3 / scale : 0)} stroke={selected ? '#083656' : undefined} strokeWidth={selected ? 2 / scale : 0} />
-        <Circle radius={box.radius} fill={item.color} stroke="#ffffff" strokeWidth={Math.max(1.5, box.leaderWidth)} />
+        ) : null}
+      </Group>
+    )
+  }
+  const note = item.text.trim()
+  const noteSize = Math.max(14, box.radius * 0.85)
+  return (
+    <Group
+      {...common}
+      ref={nodeRef}
+      x={box.x}
+      y={box.y}
+      onDragEnd={(event) => onCenterMove(event.target.x(), event.target.y(), true)}
+    >
+      <Circle radius={box.radius + (selected ? 4 : 0)} stroke={selected ? '#0e4d7b' : undefined} strokeWidth={selected ? 2 : 0} />
+      <Circle radius={box.radius} fill={item.color} stroke="#ffffff" strokeWidth={3} />
+      <Text
+        text={String(item.number || '')}
+        fontSize={Math.max(12, box.radius)}
+        fontStyle="bold"
+        fontFamily="Segoe UI, sans-serif"
+        fill="#ffffff"
+        width={box.radius * 2}
+        offsetX={box.radius}
+        offsetY={Math.max(12, box.radius) / 2}
+        align="center"
+        listening={false}
+      />
+      {note ? (
         <Text
-          text={String(item.number || '')}
-          fontSize={box.numberSize}
+          x={box.radius + 8}
+          y={-noteSize / 2}
+          text={note}
+          fontSize={noteSize}
           fontStyle="bold"
           fontFamily="Segoe UI, sans-serif"
-          fill="#ffffff"
-          width={box.radius * 2}
-          height={box.radius * 2}
-          offsetX={box.radius}
-          offsetY={box.radius}
-          align="center"
-          verticalAlign="middle"
+          fill="#1b2430"
+          stroke="#ffffff"
+          strokeWidth={4}
+          fillAfterStrokeEnabled
           listening={false}
         />
-      </Group>
-      {selected ? (
-        <Circle
-          name="handle"
-          x={box.tipX}
-          y={box.tipY}
-          radius={8 / scale}
-          fill="#ffffff"
-          stroke={item.color}
-          strokeWidth={2 / scale}
-          draggable
-          onDragStart={onDragStart}
-          onDragMove={(event) => onTipMove(event.target.x(), event.target.y(), false)}
-          onDragEnd={(event) => onTipMove(event.target.x(), event.target.y(), true)}
-        />
       ) : null}
-    </>
+    </Group>
   )
 }
 
@@ -1294,9 +1294,9 @@ function EditorShell({
           <div>
             <h3 id="annotation-title">Edit photo annotations</h3>
             <p>
-              Click the part. A blue balloon and leader appear with that part’s number only. Drag the balloon, or
-              drag the leader point onto the part. Choose Text to write on the photo. Save keeps the original photo
-              and a finished picture.
+              The photo sits on a blank sheet. Balloon: click the feature, then drag the circle out. Drag the
+              balloon or the arrow tip to change the leader length. Save keeps the original photo and a finished
+              picture.
             </p>
           </div>
           <div className="annotation-dialog-actions">

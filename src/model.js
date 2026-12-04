@@ -2,16 +2,47 @@
 // revising, and checking required fields. No network and no database.
 
 import { annotationsFromImage, normalizeAnnotations, roundAnnotation } from './annotations.js'
-import { CALLOUT_BLUE, TOOL_BALLOON } from './annotations.js'
-import { plainText, refreshReferenceHtml, remapReferenceHtml, sanitizeHtml } from './richText.js'
+import { plainText, rewriteLinkedHtml, sanitizeHtml } from './richText.js'
 
 export const DOCUMENT_TYPES = ['Work Instruction', 'SOP']
 
 export const STATUSES = ['Draft', 'In Review', 'Released', 'Obsolete']
 
-export const TOOL_KINDS = ['Tool', 'Fixture', 'Gage', 'Consumable', 'Part']
+export const CTQ_METHODS = ['visual', 'measure', 'torque', 'gage', 'first-article']
+
+export const RECORD_ON = ['traveler', 'form', 'none']
+
+export const VERIFY_FREQUENCIES = ['each', 'first-last', 'sample']
+
+export const KEY_POINT_KINDS = ['quality', 'safety', 'knack']
+
+export const LESSON_SOURCES = ['operator', 'quality', 'engineering']
+
+export const IMPROVEMENT_STATUSES = ['open', 'adopted', 'rejected']
+
+export const EQUIPMENT_KINDS = ['Tool', 'Fixture', 'Gage', 'Consumable', 'Part']
 
 const LOCKED_STATUSES = ['Released', 'Obsolete']
+
+const METHOD_LABELS = {
+  visual: 'Visual',
+  measure: 'Measure',
+  torque: 'Torque',
+  gage: 'Gage',
+  'first-article': 'First article',
+}
+
+const RECORD_LABELS = {
+  traveler: 'Traveler',
+  form: 'Form',
+  none: 'No record',
+}
+
+const FREQUENCY_LABELS = {
+  each: 'Each unit',
+  'first-last': 'First and last',
+  sample: 'Sample',
+}
 
 export function isLockedStatus(status) {
   return LOCKED_STATUSES.includes(status)
@@ -20,6 +51,22 @@ export function isLockedStatus(status) {
 export function statusClass(status) {
   const slug = String(status || 'draft').toLowerCase().replace(/\s+/g, '-')
   return `status status-${slug}`
+}
+
+export function methodLabel(method) {
+  return METHOD_LABELS[method] || method || 'Visual'
+}
+
+export function recordLabel(recordOn) {
+  return RECORD_LABELS[recordOn] || recordOn || 'No record'
+}
+
+export function frequencyLabel(frequency) {
+  return FREQUENCY_LABELS[frequency] || frequency || 'Each unit'
+}
+
+function pick(value, allowed, fallback) {
+  return allowed.includes(value) ? value : fallback
 }
 
 function normalizeImage(raw) {
@@ -50,18 +97,13 @@ function savedImage(image) {
   return next
 }
 
-function copyImage(image, bomMap, toolMap) {
+function copyImage(image) {
   const next = savedImage(image)
   if (!next) return null
   return {
     ...next,
     attachmentId: crypto.randomUUID(),
-    annotations: (next.annotations || []).map((item) => {
-      const copy = { ...item, id: crypto.randomUUID() }
-      if (copy.bomLineId && bomMap) copy.bomLineId = bomMap.get(copy.bomLineId) || ''
-      if (copy.toolId && toolMap) copy.toolId = toolMap.get(copy.toolId) || ''
-      return copy
-    }),
+    annotations: (next.annotations || []).map((item) => ({ ...item, id: crypto.randomUUID() })),
   }
 }
 
@@ -75,41 +117,165 @@ function savedImageList(list) {
   return (Array.isArray(list) ? list : []).map(savedImage).filter(Boolean)
 }
 
-export function collectImages(doc) {
-  return [
-    ...(doc.coverImages || []),
-    ...(doc.completedImages || []),
-    ...(doc.bomImages || []),
-    ...(doc.steps || []).flatMap((step) => step.images || []),
-  ]
-}
-
-function normalizeTool(raw) {
-  if (!raw || typeof raw !== 'object') return null
+export function createKeyPoint(partial = {}) {
   return {
-    id: String(raw.id || crypto.randomUUID()),
-    kind: TOOL_KINDS.includes(raw.kind) ? raw.kind : 'Tool',
-    identifier: String(raw.identifier || ''),
-    description: String(raw.description || ''),
-    balloon: storedBalloon(raw.balloon),
+    id: crypto.randomUUID(),
+    text: '',
+    kind: 'knack',
+    ...partial,
   }
 }
 
-function savedTool(tool) {
-  const next = normalizeTool(tool)
-  if (!next) return null
-  next.identifier = next.identifier.trim()
-  next.description = next.description.trim()
-  if (!next.identifier && !next.description) return null
-  return next
+export function createCtq(partial = {}) {
+  return {
+    id: crypto.randomUUID(),
+    name: '',
+    spec: '',
+    method: 'visual',
+    gageId: '',
+    recordOn: 'none',
+    balloon: '',
+    ...partial,
+  }
 }
 
-function storedBalloon(value) {
+export function createVerification(partial = {}) {
+  return {
+    id: crypto.randomUUID(),
+    what: '',
+    method: 'visual',
+    frequency: 'each',
+    gageId: '',
+    recordOn: 'traveler',
+    passCriteria: '',
+    ...partial,
+  }
+}
+
+export function createMistake(partial = {}) {
+  return {
+    id: crypto.randomUUID(),
+    title: '',
+    wrongNote: '',
+    rightNote: '',
+    wrongImage: null,
+    rightImage: null,
+    ...partial,
+  }
+}
+
+export function createLesson(partial = {}) {
+  return {
+    id: crypto.randomUUID(),
+    date: new Date().toISOString().slice(0, 10),
+    source: 'operator',
+    whatHappened: '',
+    changeMade: '',
+    ...partial,
+  }
+}
+
+export function createImprovement(partial = {}) {
+  return {
+    id: crypto.randomUUID(),
+    date: new Date().toISOString().slice(0, 10),
+    proposal: '',
+    status: 'open',
+    owner: '',
+    ...partial,
+  }
+}
+
+function normalizeKeyPoint(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  return {
+    id: String(source.id || crypto.randomUUID()),
+    text: String(source.text || ''),
+    kind: pick(source.kind, KEY_POINT_KINDS, 'knack'),
+  }
+}
+
+function normalizeCtq(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  return {
+    id: String(source.id || crypto.randomUUID()),
+    name: String(source.name || ''),
+    spec: String(source.spec || ''),
+    method: pick(source.method, CTQ_METHODS, 'visual'),
+    gageId: String(source.gageId || ''),
+    recordOn: pick(source.recordOn, RECORD_ON, 'none'),
+    balloon: String(source.balloon || ''),
+  }
+}
+
+function normalizeVerification(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  return {
+    id: String(source.id || crypto.randomUUID()),
+    what: String(source.what || ''),
+    method: pick(source.method, CTQ_METHODS, 'visual'),
+    frequency: pick(source.frequency, VERIFY_FREQUENCIES, 'each'),
+    gageId: String(source.gageId || ''),
+    recordOn: pick(source.recordOn, RECORD_ON, 'traveler'),
+    passCriteria: String(source.passCriteria || ''),
+  }
+}
+
+function normalizeMistake(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  return {
+    id: String(source.id || crypto.randomUUID()),
+    title: String(source.title || ''),
+    wrongNote: String(source.wrongNote || ''),
+    rightNote: String(source.rightNote || ''),
+    wrongImage: normalizeImage(source.wrongImage),
+    rightImage: normalizeImage(source.rightImage),
+  }
+}
+
+function normalizeLesson(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  return {
+    id: String(source.id || crypto.randomUUID()),
+    date: String(source.date || ''),
+    source: pick(source.source, LESSON_SOURCES, 'operator'),
+    whatHappened: String(source.whatHappened || ''),
+    changeMade: String(source.changeMade || ''),
+  }
+}
+
+function normalizeImprovement(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  return {
+    id: String(source.id || crypto.randomUUID()),
+    date: String(source.date || ''),
+    proposal: String(source.proposal || ''),
+    status: pick(source.status, IMPROVEMENT_STATUSES, 'open'),
+    owner: String(source.owner || ''),
+  }
+}
+
+function listOf(raw, normalizeItem) {
+  return Array.isArray(raw) ? raw.map(normalizeItem) : []
+}
+
+export function balloonNumber(value) {
   const number = Number(value)
   return Number.isInteger(number) && number > 0 && number < 10000 ? number : 0
 }
 
-function normalizeBomLine(raw) {
+export function normalizeEquipment(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  return {
+    id: String(raw.id || crypto.randomUUID()),
+    kind: EQUIPMENT_KINDS.includes(raw.kind) ? raw.kind : 'Tool',
+    identifier: String(raw.identifier || ''),
+    description: String(raw.description || ''),
+    balloon: balloonNumber(raw.balloon),
+  }
+}
+
+export function normalizeBomLine(raw) {
   if (!raw || typeof raw !== 'object') return null
   return {
     id: String(raw.id || crypto.randomUUID()),
@@ -118,235 +284,214 @@ function normalizeBomLine(raw) {
     quantity: String(raw.quantity ?? ''),
     lineNo: String(raw.lineNo ?? ''),
     sequence: String(raw.sequence ?? ''),
-    balloon: storedBalloon(raw.balloon),
+    balloon: balloonNumber(raw.balloon),
   }
 }
 
-// Keep a part's balloon number. A missing number gets the next unused one
-// and is never rewritten when the list is reordered or another part is removed.
-export function assignBalloons(lines) {
+export function createEquipment(partial = {}) {
+  return normalizeEquipment({ id: crypto.randomUUID(), kind: 'Tool', ...partial })
+}
+
+export function createBomLine(partial = {}) {
+  return normalizeBomLine({ id: crypto.randomUUID(), ...partial })
+}
+
+export function assignUniqueBalloons(list) {
   const used = new Set()
-  const prepared = (lines || []).map((line) => {
-    if (line.balloon && !used.has(line.balloon)) {
-      used.add(line.balloon)
-      return line
+  const numbered = (list || []).map((item) => {
+    if (item.balloon && !used.has(item.balloon)) {
+      used.add(item.balloon)
+      return item
     }
-    return { ...line, balloon: 0 }
+    return { ...item, balloon: 0 }
   })
   let next = used.size ? Math.max(...used) + 1 : 1
-  return prepared.map((line) => {
-    if (line.balloon) return line
+  return numbered.map((item) => {
+    if (item.balloon) return item
     const balloon = next
     next += 1
-    return { ...line, balloon }
+    return { ...item, balloon }
   })
 }
 
-export function nextBalloonNumber(lines) {
-  const numbers = (lines || []).map((line) => storedBalloon(line.balloon)).filter(Boolean)
+export function nextBalloon(list) {
+  const numbers = (list || []).map((item) => balloonNumber(item.balloon)).filter(Boolean)
   return numbers.length ? Math.max(...numbers) + 1 : 1
 }
 
-export function assignToolBalloons(tools) {
-  return assignBalloons(tools || [])
+export function renumberBalloons(list) {
+  return (list || []).map((item, index) => ({ ...item, balloon: index + 1 }))
 }
 
-function tieBalloonImages(images, partsById, toolsById) {
-  return (images || []).map((image) => {
-    if (!image) return image
-    return {
-      ...image,
-      annotations: (image.annotations || []).map((item) => {
-        if (item.type !== 'callout') return item
-        if (item.bomLineId) {
-          const line = partsById.get(item.bomLineId)
-          if (!line) return item
-          return { ...item, number: line.balloon, text: '', color: CALLOUT_BLUE }
-        }
-        if (item.toolId) {
-          const tool = toolsById.get(item.toolId)
-          if (!tool) return item
-          return { ...item, number: tool.balloon, text: '', color: TOOL_BALLOON }
-        }
-        return item
-      }),
-    }
-  })
-}
-
-function tieDocumentBalloons(doc) {
-  const partsById = new Map((doc.bomLines || []).map((line) => [line.id, line]))
-  const toolsById = new Map((doc.equipment || []).map((tool) => [tool.id, tool]))
-  const coverImages = tieBalloonImages(doc.coverImages, partsById, toolsById)
-  const completedImages = tieBalloonImages(doc.completedImages, partsById, toolsById)
-  const bomImages = tieBalloonImages(doc.bomImages, partsById, toolsById)
-  return {
-    ...doc,
-    coverImages,
-    completedImages,
-    bomImages,
-    coverImage: coverImages[0] || doc.coverImage || null,
-    completedImage: completedImages[0] || doc.completedImage || null,
-    steps: (doc.steps || []).map((step) => ({
-      ...step,
-      images: tieBalloonImages(step.images, partsById, toolsById),
-    })),
-  }
-}
-
-function sameKey(value) {
+function matchKey(value) {
   return String(value || '').trim().toLowerCase()
 }
 
-export function mergeImportedBom(existing, parsed) {
-  const pool = (existing || []).map((line) => ({ ...line, used: false }))
-  function take(match) {
-    if (!match || match.used) return null
-    match.used = true
-    return match
+export function mergeBomImport(existing, incoming) {
+  const pool = (existing || []).map((item) => ({ ...item, used: false }))
+
+  function take(item) {
+    if (!item || item.used) return null
+    item.used = true
+    return item
   }
-  const lines = (parsed || []).map((row) => {
-    const partKey = sameKey(row.partNumber)
-    let match = partKey
-      ? take(pool.find((line) => !line.used && sameKey(line.partNumber) === partKey))
-      : null
-    if (!match && row.description) {
-      const description = sameKey(row.description)
-      const candidates = pool.filter((line) => !line.used && sameKey(line.description) === description)
-      if (candidates.length === 1) match = take(candidates[0])
-    }
-    if (!match && row.lineNo) {
-      const lineKey = sameKey(row.lineNo)
-      match = take(
-        pool.find(
-          (line) => !line.used && (sameKey(line.lineNo) === lineKey || sameKey(line.partNumber) === lineKey),
-        ),
-      )
-    }
-    if (match) {
-      return {
-        ...match,
-        partNumber: row.partNumber || match.partNumber,
-        description: row.description,
-        quantity: row.quantity,
-        lineNo: row.lineNo,
-        sequence: row.sequence,
-        balloon: match.balloon,
-        id: match.id,
+
+  return assignUniqueBalloons(
+    (incoming || []).map((row) => {
+      const part = matchKey(row.partNumber)
+      let found = part
+        ? take(pool.find((item) => !item.used && matchKey(item.partNumber) === part))
+        : null
+      if (!found && row.description) {
+        const description = matchKey(row.description)
+        const matches = pool.filter((item) => !item.used && matchKey(item.description) === description)
+        if (matches.length === 1) found = take(matches[0])
       }
-    }
-    return createBomLine(row)
-  })
-  return assignBalloons(lines)
+      if (!found && row.lineNo) {
+        const line = matchKey(row.lineNo)
+        found = take(
+          pool.find(
+            (item) => !item.used && (matchKey(item.lineNo) === line || matchKey(item.partNumber) === line),
+          ),
+        )
+      }
+      if (found) {
+        return {
+          ...found,
+          partNumber: row.partNumber || found.partNumber,
+          description: row.description,
+          quantity: row.quantity,
+          lineNo: row.lineNo,
+          sequence: row.sequence,
+          balloon: found.balloon,
+          id: found.id,
+        }
+      }
+      return createBomLine(row)
+    }),
+  )
 }
 
-export function toolsForStep(step, equipment) {
+export function equipmentOnStep(step, equipment) {
   if (Array.isArray(step?.toolIds)) {
-    const byId = new Map((equipment || []).map((tool) => [tool.id, tool]))
-    return step.toolIds.map((id) => byId.get(id)).filter(Boolean)
+    const map = new Map((equipment || []).map((item) => [item.id, item]))
+    return step.toolIds.map((id) => map.get(id)).filter(Boolean)
   }
-  return step?.tools || []
+  return Array.isArray(step?.tools) ? step.tools.map(normalizeEquipment).filter(Boolean) : []
 }
 
-function referenceLookups(doc) {
-  return {
-    parts: new Map((doc.bomLines || []).map((line) => [line.id, line])),
-    tools: new Map((doc.equipment || []).map((tool) => [tool.id, tool])),
+export function partsOnStep(step, bomLines) {
+  const map = new Map((bomLines || []).map((item) => [item.id, item]))
+  return (step?.bomLineIds || []).map((id) => map.get(id)).filter(Boolean)
+}
+
+function keptQuantities(source, ids) {
+  const raw = source?.partQuantities && typeof source.partQuantities === 'object' ? source.partQuantities : {}
+  const next = {}
+  for (const id of ids) {
+    const value = String(raw[id] ?? '').trim()
+    if (value) next[id] = value
   }
-}
-
-export function refreshDocumentReferences(doc) {
-  const { parts, tools } = referenceLookups(doc)
-  const keepPart = (id) => parts.has(id)
-  function keepMark(item) {
-    if (item.type !== 'callout') return true
-    if (item.bomLineId && !keepPart(item.bomLineId)) return false
-    if (item.toolId && !tools.has(item.toolId)) return false
-    return true
-  }
-  const next = {
-    ...doc,
-    steps: (doc.steps || []).map((step) => ({
-      ...step,
-      instruction: refreshReferenceHtml(step.instruction, parts, tools),
-      qualityCheck: refreshReferenceHtml(step.qualityCheck, parts, tools),
-      bomLineIds: (step.bomLineIds || []).filter(keepPart),
-      toolIds: Array.isArray(step.toolIds) ? step.toolIds.filter((id) => tools.has(id)) : step.toolIds,
-      images: (step.images || []).map((image) => ({
-        ...image,
-        annotations: (image.annotations || []).filter(keepMark),
-      })),
-    })),
-    coverImages: (doc.coverImages || []).map((image) => ({
-      ...image,
-      annotations: (image.annotations || []).filter(keepMark),
-    })),
-    completedImages: (doc.completedImages || []).map((image) => ({
-      ...image,
-      annotations: (image.annotations || []).filter(keepMark),
-    })),
-  }
-  return tieDocumentBalloons(next)
-}
-
-export function applyImportedBom(doc, parsed) {
-  return refreshDocumentReferences({
-    ...doc,
-    bomLines: mergeImportedBom(doc.bomLines || [], parsed),
-  })
-}
-
-export function renumberDocumentBom(doc) {
-  return refreshDocumentReferences({
-    ...doc,
-    bomLines: (doc.bomLines || []).map((line, index) => ({ ...line, balloon: index + 1 })),
-  })
-}
-
-function savedBomLine(line) {
-  const next = normalizeBomLine(line)
-  if (!next) return null
-  next.partNumber = next.partNumber.trim()
-  next.description = next.description.trim()
-  next.quantity = next.quantity.trim()
-  next.lineNo = next.lineNo.trim()
-  next.sequence = next.sequence.trim()
-  if (!next.partNumber && !next.description) return null
   return next
 }
 
-function normalizeStep(raw, index) {
+export function refMaps(doc) {
+  return {
+    parts: new Map((doc.bomLines || []).map((item) => [item.id, item])),
+    tools: new Map((doc.equipment || []).map((item) => [item.id, item])),
+  }
+}
+
+function mistakeImages(step) {
+  return (step.mistakes || []).flatMap((item) => [item.wrongImage, item.rightImage].filter(Boolean))
+}
+
+export function collectImages(doc) {
+  return [
+    ...(doc.coverImages || []),
+    ...(doc.completedImages || []),
+    ...(doc.bomImages || []),
+    ...(doc.steps || []).flatMap((step) => [...(step.images || []), ...mistakeImages(step)]),
+  ]
+}
+
+function linkedText(value, parts, tools) {
+  return rewriteLinkedHtml(String(value || ''), parts, tools)
+}
+
+function normalizeStep(raw, index, refs) {
   const source = raw && typeof raw === 'object' ? raw : {}
+  const parts = refs?.parts
+  const tools = refs?.tools
   const images = Array.isArray(source.images)
     ? source.images.map(normalizeImage).filter(Boolean)
     : []
-  const tools = Array.isArray(source.tools) ? source.tools.map(normalizeTool).filter(Boolean) : []
+  const bomLineIds = Array.isArray(source.bomLineIds)
+    ? source.bomLineIds.map(String).filter((id) => (parts ? parts.has(id) : true))
+    : []
+  const toolIds = Array.isArray(source.toolIds)
+    ? source.toolIds.map(String).filter((id) => (tools ? tools.has(id) : true))
+    : []
+  const stepTools = Array.isArray(source.tools)
+    ? source.tools.map(normalizeEquipment).filter(Boolean)
+    : []
+  const instruction = parts && tools ? linkedText(source.instruction, parts, tools) : String(source.instruction || '')
   return {
     ...source,
     id: String(source.id || `step-${index + 1}`),
     title: String(source.title || ''),
-    instruction: String(source.instruction || ''),
-    tools,
-    ...(Array.isArray(source.toolIds) ? { toolIds: source.toolIds.map(String) } : {}),
-    bomLineIds: Array.isArray(source.bomLineIds) ? source.bomLineIds.map(String) : [],
-    toolsOrParts: String(source.toolsOrParts || ''),
-    qualityCheck: String(source.qualityCheck || ''),
-    safetyNote: String(source.safetyNote || ''),
+    instruction,
+    tools: stepTools,
+    toolIds,
+    bomLineIds,
+    partQuantities: keptQuantities(source, bomLineIds),
+    toolsOrParts: parts && tools ? linkedText(source.toolsOrParts, parts, tools) : String(source.toolsOrParts || ''),
+    qualityCheck: parts && tools ? linkedText(source.qualityCheck, parts, tools) : String(source.qualityCheck || ''),
+    safetyNote: parts && tools ? linkedText(source.safetyNote, parts, tools) : String(source.safetyNote || ''),
     imageNote: String(source.imageNote || ''),
     images,
+    keyPoints: listOf(source.keyPoints, normalizeKeyPoint),
+    ctqs: listOf(source.ctqs, normalizeCtq),
+    verifications: listOf(source.verifications, normalizeVerification),
+    mistakes: listOf(source.mistakes, normalizeMistake),
+    lessons: listOf(source.lessons, normalizeLesson),
   }
 }
 
-export function createToolItem() {
-  return normalizeTool({ id: crypto.randomUUID(), kind: 'Tool' })
-}
-
-export function createBomLine(fields = {}) {
-  return normalizeBomLine({ id: crypto.randomUUID(), ...fields })
-}
-
 export function createStep() {
-  return normalizeStep({ id: crypto.randomUUID(), tools: [], toolIds: [] }, 0)
+  return normalizeStep({ id: crypto.randomUUID(), tools: [], toolIds: [], bomLineIds: [] }, 0)
+}
+
+export function stepCompleteness(step) {
+  const hasPhoto = (step.images || []).length > 0
+  const hasInstruction = !blankText(step.instruction)
+  const incompleteCtqs = (step.ctqs || []).filter(
+    (item) => blankText(item.name) || blankText(item.spec) || !item.method,
+  )
+  const hasSafety =
+    !blankText(step.safetyNote) || (step.keyPoints || []).some((item) => item.kind === 'safety')
+  return {
+    hasPhoto,
+    hasInstruction,
+    hasCtq: (step.ctqs || []).length > 0,
+    ctqIncomplete: incompleteCtqs.length > 0,
+    hasSafety,
+    hasVerify: (step.verifications || []).length > 0,
+  }
+}
+
+export function createBlankDocument() {
+  return normalizeDocument({
+    id: crypto.randomUUID(),
+    revision: 'A',
+    status: 'Draft',
+    steps: [createStep()],
+    updatedAt: new Date().toISOString(),
+  })
+}
+
+function blankText(value) {
+  return !plainText(value)
 }
 
 // Rebuild a document so older or incomplete saved data still has every field.
@@ -360,8 +505,16 @@ export function normalizeDocument(raw) {
     source.toolsEquipment !== undefined && source.toolsEquipment !== null
       ? String(source.toolsEquipment)
       : String(source.toolsMaterials || '')
+  const equipment = assignUniqueBalloons(
+    Array.isArray(source.equipment) ? source.equipment.map(normalizeEquipment).filter(Boolean) : [],
+  )
+  const bomLines = assignUniqueBalloons(
+    Array.isArray(source.bomLines) ? source.bomLines.map(normalizeBomLine).filter(Boolean) : [],
+  )
+  const parts = new Map(bomLines.map((item) => [item.id, item]))
+  const tools = new Map(equipment.map((item) => [item.id, item]))
 
-  return tieDocumentBalloons({
+  return {
     ...source,
     id: String(source.id || crypto.randomUUID()),
     documentType,
@@ -378,9 +531,7 @@ export function normalizeDocument(raw) {
     safety: String(source.safety || ''),
     toolsMaterials: String(source.toolsMaterials || ''),
     toolsEquipment,
-    equipment: assignToolBalloons(
-      Array.isArray(source.equipment) ? source.equipment.map(normalizeTool).filter(Boolean) : [],
-    ),
+    equipment,
     materialsParts: String(source.materialsParts || ''),
     references: String(source.references || ''),
     status,
@@ -391,28 +542,14 @@ export function normalizeDocument(raw) {
     coverImages: imageList(source.coverImages, source.coverImage),
     completedImages: imageList(source.completedImages, source.completedImage),
     bomImages: imageList(source.bomImages),
-    bomLines: assignBalloons(
-      Array.isArray(source.bomLines) ? source.bomLines.map(normalizeBomLine).filter(Boolean) : [],
-    ),
+    bomLines,
     coverImage: normalizeImage(source.coverImage),
     completedImage: normalizeImage(source.completedImage),
-    steps: Array.isArray(source.steps) ? source.steps.map(normalizeStep) : [],
-  })
-}
-
-export function createBlankDocument() {
-  return normalizeDocument({
-    id: crypto.randomUUID(),
-    revision: 'A',
-    status: 'Draft',
-    equipment: [createToolItem()],
-    steps: [createStep()],
-    updatedAt: new Date().toISOString(),
-  })
-}
-
-function blankText(value) {
-  return !plainText(value)
+    improvements: listOf(source.improvements, normalizeImprovement),
+    steps: Array.isArray(source.steps)
+      ? source.steps.map((step, index) => normalizeStep(step, index, { parts, tools }))
+      : [],
+  }
 }
 
 // Drafts only need a title and document number, so people can save unfinished work.
@@ -454,6 +591,12 @@ export function validateDocument(doc) {
         'steps',
         'Add at least one step, and give every step instruction text, before review or release.',
       )
+    }
+    const incompleteCtq = steps.some((step) =>
+      (step.ctqs || []).some((item) => blankText(item.name) || blankText(item.spec) || !item.method),
+    )
+    if (incompleteCtq) {
+      add('ctqs', 'Every CTQ needs a name, spec, and method before review or release.')
     }
   }
 
@@ -498,37 +641,90 @@ function storedText(value, rich) {
   return rich ? sanitizeHtml(text) : text
 }
 
+function savedMistake(item) {
+  return {
+    ...item,
+    title: String(item.title ?? '').trim(),
+    wrongNote: storedText(item.wrongNote, false),
+    rightNote: storedText(item.rightNote, false),
+    wrongImage: savedImage(item.wrongImage),
+    rightImage: savedImage(item.rightImage),
+  }
+}
+
 export function prepareForSave(doc) {
   const next = { ...doc, updatedAt: new Date().toISOString() }
   for (const field of TEXT_FIELDS) {
     next[field] = storedText(doc[field], RICH_FIELDS.has(field))
   }
   next.effectiveDate = String(doc.effectiveDate ?? '').trim()
-  next.equipment = assignToolBalloons((doc.equipment || []).map(savedTool).filter(Boolean))
-  next.bomLines = assignBalloons((doc.bomLines || []).map(savedBomLine).filter(Boolean))
-  const bomIds = new Set(next.bomLines.map((line) => line.id))
-  const equipmentIds = new Set(next.equipment.map((tool) => tool.id))
-  next.steps = (doc.steps || []).map((step) => ({
+  next.improvements = (doc.improvements || []).map((item) => ({
+    ...item,
+    date: String(item.date ?? '').trim(),
+    proposal: storedText(item.proposal, false),
+    owner: String(item.owner ?? '').trim(),
+    status: pick(item.status, IMPROVEMENT_STATUSES, 'open'),
+  }))
+  next.equipment = assignUniqueBalloons((doc.equipment || []).map(normalizeEquipment).filter(Boolean))
+  next.bomLines = assignUniqueBalloons((doc.bomLines || []).map(normalizeBomLine).filter(Boolean))
+  const { parts, tools } = refMaps(next)
+  next.steps = (doc.steps || []).map((step) => {
+    const bomLineIds = Array.isArray(step.bomLineIds)
+      ? step.bomLineIds.map(String).filter((id) => parts.has(id))
+      : []
+    const toolIds = Array.isArray(step.toolIds) ? step.toolIds.map(String).filter((id) => tools.has(id)) : []
+    return {
     ...step,
     title: String(step.title ?? '').trim(),
-    instruction: storedText(step.instruction, true),
-    tools: (step.tools || []).map(savedTool).filter(Boolean),
-    ...(Array.isArray(step.toolIds)
-      ? { toolIds: step.toolIds.map(String).filter((id) => equipmentIds.has(id)) }
-      : {}),
-    bomLineIds: (step.bomLineIds || []).map(String).filter((id) => bomIds.has(id)),
-    toolsOrParts: storedText(step.toolsOrParts, true),
-    qualityCheck: storedText(step.qualityCheck, true),
-    safetyNote: storedText(step.safetyNote, true),
+    instruction: rewriteLinkedHtml(storedText(step.instruction, true), parts, tools),
+    tools: (step.tools || []).map(normalizeEquipment).filter(Boolean),
+    toolIds,
+    bomLineIds,
+    partQuantities: keptQuantities(step, bomLineIds),
+    toolsOrParts: rewriteLinkedHtml(storedText(step.toolsOrParts, true), parts, tools),
+    qualityCheck: rewriteLinkedHtml(storedText(step.qualityCheck, true), parts, tools),
+    safetyNote: rewriteLinkedHtml(storedText(step.safetyNote, true), parts, tools),
     imageNote: storedText(step.imageNote, true),
     images: (step.images || []).map(savedImage).filter(Boolean),
-  }))
+    keyPoints: (step.keyPoints || []).map((item) => ({
+      ...item,
+      text: storedText(item.text, false),
+      kind: pick(item.kind, KEY_POINT_KINDS, 'knack'),
+    })),
+    ctqs: (step.ctqs || []).map((item) => ({
+      ...item,
+      name: storedText(item.name, false),
+      spec: storedText(item.spec, false),
+      gageId: storedText(item.gageId, false),
+      balloon: storedText(item.balloon, false),
+      method: pick(item.method, CTQ_METHODS, 'visual'),
+      recordOn: pick(item.recordOn, RECORD_ON, 'none'),
+    })),
+    verifications: (step.verifications || []).map((item) => ({
+      ...item,
+      what: storedText(item.what, false),
+      passCriteria: storedText(item.passCriteria, false),
+      gageId: storedText(item.gageId, false),
+      method: pick(item.method, CTQ_METHODS, 'visual'),
+      frequency: pick(item.frequency, VERIFY_FREQUENCIES, 'each'),
+      recordOn: pick(item.recordOn, RECORD_ON, 'traveler'),
+    })),
+    mistakes: (step.mistakes || []).map(savedMistake),
+    lessons: (step.lessons || []).map((item) => ({
+      ...item,
+      date: String(item.date ?? '').trim(),
+      source: pick(item.source, LESSON_SOURCES, 'operator'),
+      whatHappened: storedText(item.whatHappened, false),
+      changeMade: storedText(item.changeMade, false),
+    })),
+    }
+  })
   next.coverImages = savedImageList(doc.coverImages)
   next.completedImages = savedImageList(doc.completedImages)
   next.bomImages = savedImageList(doc.bomImages)
   next.coverImage = next.coverImages[0] || null
   next.completedImage = next.completedImages[0] || null
-  return refreshDocumentReferences(next)
+  return next
 }
 
 // A, B, C ... Z, then AA. Numbers such as 01 become 02.
@@ -545,19 +741,19 @@ export function nextRevision(revision) {
   return value ? `${value}-1` : 'A'
 }
 
+function copyMistake(item) {
+  const saved = savedMistake(item)
+  return {
+    ...saved,
+    id: crypto.randomUUID(),
+    wrongImage: saved.wrongImage ? copyImage(saved.wrongImage) : null,
+    rightImage: saved.rightImage ? copyImage(saved.rightImage) : null,
+  }
+}
+
 // Copy a locked revision into a new draft. The original object is not modified.
 export function createRevisionFrom(doc) {
   const source = normalizeDocument(doc)
-  const bomLines = (source.bomLines || []).map((line) => {
-    const id = crypto.randomUUID()
-    return { from: line.id, line: { ...line, id } }
-  })
-  const bomMap = new Map(bomLines.map((item) => [item.from, item.line.id]))
-  const equipment = (source.equipment || []).map((tool) => {
-    const id = crypto.randomUUID()
-    return { from: tool.id, tool: { ...tool, id } }
-  })
-  const toolMap = new Map(equipment.map((item) => [item.from, item.tool.id]))
   return normalizeDocument({
     ...source,
     id: crypto.randomUUID(),
@@ -567,24 +763,27 @@ export function createRevisionFrom(doc) {
     basedOnRevision: source.revision,
     effectiveDate: '',
     updatedAt: new Date().toISOString(),
-    coverImages: (source.coverImages || []).map((image) => copyImage(image, bomMap, toolMap)).filter(Boolean),
-    completedImages: (source.completedImages || []).map((image) => copyImage(image, bomMap, toolMap)).filter(Boolean),
-    bomImages: (source.bomImages || []).map((image) => copyImage(image, bomMap, toolMap)).filter(Boolean),
+    coverImages: (source.coverImages || []).map(copyImage).filter(Boolean),
+    completedImages: (source.completedImages || []).map(copyImage).filter(Boolean),
+    bomImages: (source.bomImages || []).map(copyImage).filter(Boolean),
     coverImage: null,
     completedImage: null,
-    equipment: equipment.map((item) => item.tool),
-    bomLines: bomLines.map((item) => item.line),
+    improvements: (source.improvements || []).map((item) => ({ ...item, id: crypto.randomUUID() })),
+    equipment: (source.equipment || []).map((item) => ({ ...item })),
+    bomLines: (source.bomLines || []).map((item) => ({ ...item })),
     steps: source.steps.map((step) => ({
       ...step,
       id: crypto.randomUUID(),
-      instruction: remapReferenceHtml(step.instruction, bomMap, toolMap),
-      qualityCheck: remapReferenceHtml(step.qualityCheck, bomMap, toolMap),
-      tools: (step.tools || []).map((tool) => ({ ...tool, id: crypto.randomUUID() })),
-      ...(Array.isArray(step.toolIds)
-        ? { toolIds: step.toolIds.map((id) => toolMap.get(id)).filter(Boolean) }
-        : {}),
-      bomLineIds: (step.bomLineIds || []).map((id) => bomMap.get(id)).filter(Boolean),
-      images: (step.images || []).map((image) => copyImage(image, bomMap, toolMap)).filter(Boolean),
+      toolIds: [...(step.toolIds || [])],
+      bomLineIds: [...(step.bomLineIds || [])],
+      partQuantities: { ...(step.partQuantities || {}) },
+      tools: (step.tools || []).map((item) => ({ ...item, id: crypto.randomUUID() })),
+      images: (step.images || []).map(copyImage).filter(Boolean),
+      keyPoints: (step.keyPoints || []).map((item) => ({ ...item, id: crypto.randomUUID() })),
+      ctqs: (step.ctqs || []).map((item) => ({ ...item, id: crypto.randomUUID() })),
+      verifications: (step.verifications || []).map((item) => ({ ...item, id: crypto.randomUUID() })),
+      mistakes: (step.mistakes || []).map(copyMistake),
+      lessons: (step.lessons || []).map((item) => ({ ...item, id: crypto.randomUUID() })),
     })),
   })
 }
@@ -599,4 +798,13 @@ export function formatWhen(iso) {
     hour: 'numeric',
     minute: '2-digit',
   }).format(date)
+}
+
+export function moveItem(list, fromIndex, toIndex) {
+  if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return list
+  if (fromIndex >= list.length || toIndex >= list.length) return list
+  const next = [...list]
+  const [item] = next.splice(fromIndex, 1)
+  next.splice(toIndex, 0, item)
+  return next
 }

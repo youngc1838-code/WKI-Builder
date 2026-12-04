@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { plainText, sanitizeHtml, toEditorHtml } from './richText.js'
-import { capitalizeSentences } from './textCase.js'
 
 const COMMANDS = [
   { command: 'bold', label: 'B', title: 'Bold' },
@@ -10,112 +9,83 @@ const COMMANDS = [
   { command: 'insertOrderedList', label: '1.', title: 'Numbering' },
 ]
 
-function marksAtSelection(root) {
-  const selection = document.getSelection()
-  const node = selection?.anchorNode
-  if (!root || !node || !root.contains(node)) return {}
-  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
-  if (!element) return {}
-  return {
-    bold: Boolean(element.closest('b, strong')),
-    italic: Boolean(element.closest('i, em')),
-    underline: Boolean(element.closest('u')),
-    insertUnorderedList: Boolean(element.closest('ul')),
-    insertOrderedList: Boolean(element.closest('ol')),
-  }
-}
+function InsertMenu({ label, items, emptyLabel, onPick }) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef(null)
 
-const BLOCK = /^(DIV|P|LI|TR|H[1-6]|BLOCKQUOTE)$/
-
-function needsCapital(root) {
-  const selection = document.getSelection()
-  if (!selection?.rangeCount || !root) return true
-  const range = selection.getRangeAt(0)
-  if (!range.collapsed || !root.contains(range.startContainer)) return false
-
-  let node = range.startContainer
-  let offset = range.startOffset
-  if (node === root && offset === 0) return true
-
-  while (node && node !== root.parentNode) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const chunk = (node.nodeValue || '').slice(0, offset).replace(/\u00a0/g, ' ')
-      for (let index = chunk.length - 1; index >= 0; index -= 1) {
-        const character = chunk[index]
-        if (/[.!?]/.test(character)) return true
-        if (!/\s/.test(character)) return false
-      }
-    } else if (node.nodeType === Node.ELEMENT_NODE && offset > 0) {
-      const previous = node.childNodes[offset - 1]
-      if (
-        previous?.nodeType === Node.ELEMENT_NODE &&
-        (previous.tagName === 'BR' || BLOCK.test(previous.tagName))
-      ) {
-        return true
-      }
-      if (previous) {
-        node = previous
-        while (node.lastChild) node = node.lastChild
-        offset = node.nodeType === Node.TEXT_NODE ? (node.nodeValue || '').length : node.childNodes.length
-        continue
-      }
+  useEffect(() => {
+    if (!open) return undefined
+    function close(event) {
+      if (!rootRef.current?.contains(event.target)) setOpen(false)
     }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [open])
 
-    if (node === root) return true
-    if (!node.previousSibling) {
-      const parent = node.parentNode
-      if (parent && parent !== root && BLOCK.test(parent.tagName)) return true
-      node = parent
-      offset = 0
-      continue
-    }
-
-    const previous = node.previousSibling
-    if (previous.nodeType === Node.ELEMENT_NODE && (previous.tagName === 'BR' || BLOCK.test(previous.tagName))) {
-      return true
-    }
-    node = previous
-    while (node?.lastChild) node = node.lastChild
-    offset = node?.nodeType === Node.TEXT_NODE ? (node.nodeValue || '').length : 0
-  }
-  return true
+  return (
+    <div className="rich-insert-menu" ref={rootRef}>
+      <button
+        type="button"
+        className="rich-command"
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {label}
+      </button>
+      {open ? (
+        <ul role="listbox" aria-label={label}>
+          {items.length ? (
+            items.map((item) => (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  role="option"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    onPick(item)
+                    setOpen(false)
+                  }}
+                >
+                  {item.balloon}. {item.label}
+                </button>
+              </li>
+            ))
+          ) : (
+            <li className="rich-insert-empty">{emptyLabel}</li>
+          )}
+        </ul>
+      ) : null}
+    </div>
+  )
 }
 
-function insideBold(root) {
-  const selection = document.getSelection()
-  const node = selection?.anchorNode
-  if (!root || !node || !root.contains(node)) return false
-  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement
-  return Boolean(element?.closest('b, strong'))
-}
-
-function clearUnwantedBold(root) {
-  if (!root || insideBold(root)) return
-  try {
-    if (document.queryCommandState('bold')) document.execCommand('bold')
-  } catch {
-    // The browser may not support the editing command.
-  }
-}
-
-function RichTextBox({ value, onChange, readOnly, placeholder, invalid, labelledBy, parts, tools }) {
+function RichTextBox({
+  value,
+  onChange,
+  readOnly,
+  placeholder,
+  invalid,
+  labelledBy,
+  parts,
+  tools,
+  allowInsert = false,
+  onInsertPart,
+  onInsertTool,
+}) {
   const editorRef = useRef(null)
-  const [active, setActive] = useState({})
+  const partItems = parts || []
+  const toolItems = tools || []
+  const partMap = new Map(partItems.map((item) => [item.id, item]))
+  const toolMap = new Map(toolItems.map((item) => [item.id, item]))
 
   useEffect(() => {
     const node = editorRef.current
     if (!node || document.activeElement === node) return
-    const html = toEditorHtml(value)
+    const html = toEditorHtml(value, partMap, toolMap)
     if (node.innerHTML !== html) node.innerHTML = html
-  }, [value])
-
-  useEffect(() => {
-    function refresh() {
-      setActive(marksAtSelection(editorRef.current))
-    }
-    document.addEventListener('selectionchange', refresh)
-    return () => document.removeEventListener('selectionchange', refresh)
-  }, [])
+  }, [value, parts, tools])
 
   function emit() {
     const node = editorRef.current
@@ -124,12 +94,29 @@ function RichTextBox({ value, onChange, readOnly, placeholder, invalid, labelled
     onChange(plainText(html) ? html : '')
   }
 
-  function insertReference(attribute, className, id, number) {
-    const root = editorRef.current
-    if (!root || !id) return
-    root.focus()
-    const html = `<span ${attribute}="${id}" class="${className}" contenteditable="false">${number}</span>&nbsp;`
-    document.execCommand('insertHTML', false, html)
+  function insertRef(attribute, className, id, balloon) {
+    const node = editorRef.current
+    if (!node || !id) return
+    node.focus()
+    const span = document.createElement('span')
+    span.setAttribute(attribute, id)
+    span.className = className
+    span.contentEditable = 'false'
+    span.textContent = String(balloon)
+    const space = document.createTextNode('\u00a0')
+    const selection = document.getSelection()
+    const range = selection && selection.rangeCount ? selection.getRangeAt(0) : null
+    if (range && node.contains(range.commonAncestorContainer)) {
+      range.deleteContents()
+      range.insertNode(space)
+      range.insertNode(span)
+      range.setStartAfter(space)
+      range.collapse(true)
+      selection.removeAllRanges()
+      selection.addRange(range)
+    } else {
+      node.append(span, space)
+    }
     emit()
   }
 
@@ -137,122 +124,50 @@ function RichTextBox({ value, onChange, readOnly, placeholder, invalid, labelled
     editorRef.current?.focus()
     document.execCommand('styleWithCSS', false, false)
     document.execCommand(command)
-    setActive(marksAtSelection(editorRef.current))
     emit()
-  }
-
-  function insertCapital(letter) {
-    const inserted = document.execCommand('insertText', false, letter)
-    if (inserted) return
-    const selection = document.getSelection()
-    if (!selection?.rangeCount) return
-    const range = selection.getRangeAt(0)
-    range.deleteContents()
-    const node = document.createTextNode(letter)
-    range.insertNode(node)
-    range.setStartAfter(node)
-    range.collapse(true)
-    selection.removeAllRanges()
-    selection.addRange(range)
-    emit()
-  }
-
-  function onKeyDown(event) {
-    if (readOnly || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
-    if (event.key.length !== 1 || !/^[a-z]$/.test(event.key)) return
-    const root = editorRef.current
-    if (!needsCapital(root)) return
-    event.preventDefault()
-    insertCapital(event.key.toUpperCase())
-  }
-
-  function onBeforeInput(event) {
-    if (readOnly || event.isComposing) return
-    const data = event.data ?? event.nativeEvent?.data
-    if (!data || event.inputType !== 'insertText' || !/^[a-z]/.test(data)) return
-    const root = editorRef.current
-    if (!needsCapital(root)) return
-    event.preventDefault()
-    insertCapital(data.replace(/^[a-z]/, (character) => character.toUpperCase()))
-  }
-
-  function onFocus() {
-    const root = editorRef.current
-    requestAnimationFrame(() => {
-      if (!root || document.activeElement !== root) return
-      clearUnwantedBold(root)
-    })
-  }
-
-  function onPaste(event) {
-    const text = event.clipboardData?.getData('text/plain')
-    if (!text) return
-    const html = event.clipboardData?.getData('text/html')
-    if (html) return
-    const atBoundary = needsCapital(editorRef.current)
-    const capitalized = capitalizeSentences(text)
-    const fixed = atBoundary ? capitalized : `${text.slice(0, 1)}${capitalized.slice(1)}`
-    if (fixed === text) return
-    event.preventDefault()
-    document.execCommand('insertText', false, fixed)
   }
 
   return (
     <div className={invalid ? 'rich-field invalid' : 'rich-field'}>
       {readOnly ? null : (
         <div className="rich-toolbar" role="toolbar" aria-label="Text formatting">
-          {(parts || []).length ? (
-            <select
-              className="rich-insert"
-              aria-label="Insert part number"
-              value=""
-              onChange={(event) => {
-                const line = (parts || []).find((item) => item.id === event.target.value)
-                event.target.value = ''
-                if (!line) return
-                insertReference('data-bom-line', 'part-ref', line.id, line.balloon)
-              }}
-            >
-              <option value="">Insert part</option>
-              {(parts || []).map((line) => (
-                <option key={line.id} value={line.id}>
-                  {line.balloon}. {line.partNumber || 'Part'}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          {(tools || []).length ? (
-            <select
-              className="rich-insert"
-              aria-label="Insert tool number"
-              value=""
-              onChange={(event) => {
-                const tool = (tools || []).find((item) => item.id === event.target.value)
-                event.target.value = ''
-                if (!tool) return
-                insertReference('data-tool', 'tool-ref', tool.id, tool.balloon)
-              }}
-            >
-              <option value="">Insert tool</option>
-              {(tools || []).map((tool) => (
-                <option key={tool.id} value={tool.id}>
-                  {tool.balloon}. {tool.identifier || 'Tool'}
-                </option>
-              ))}
-            </select>
+          {allowInsert ? (
+            <>
+              <InsertMenu
+                label="Insert part"
+                emptyLabel="Import a bill of materials in Doc Setup first."
+                items={partItems.map((item) => ({
+                  id: item.id,
+                  balloon: item.balloon,
+                  label: item.partNumber || 'Part',
+                }))}
+                onPick={(item) => {
+                  insertRef('data-bom-line', 'part-ref', item.id, item.balloon)
+                  onInsertPart?.(item.id)
+                }}
+              />
+              <InsertMenu
+                label="Insert tool"
+                emptyLabel="Add tools to the master list in Doc Setup first."
+                items={toolItems.map((item) => ({
+                  id: item.id,
+                  balloon: item.balloon,
+                  label: item.identifier || 'Tool',
+                }))}
+                onPick={(item) => {
+                  insertRef('data-tool', 'tool-ref', item.id, item.balloon)
+                  onInsertTool?.(item.id)
+                }}
+              />
+            </>
           ) : null}
           {COMMANDS.map((item) => (
             <button
               key={item.command}
               type="button"
-              className={
-                active[item.command]
-                  ? `rich-command rich-command-${item.command} is-on`
-                  : `rich-command rich-command-${item.command}`
-              }
+              className={`rich-command rich-command-${item.command}`}
               title={item.title}
               aria-label={item.title}
-              aria-pressed={Boolean(active[item.command])}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => format(item.command)}
             >
@@ -269,16 +184,9 @@ function RichTextBox({ value, onChange, readOnly, placeholder, invalid, labelled
         aria-labelledby={labelledBy}
         data-placeholder={placeholder || ''}
         contentEditable={readOnly ? 'false' : 'true'}
-        spellCheck={!readOnly}
         suppressContentEditableWarning
-        onKeyDown={onKeyDown}
-        onBeforeInput={onBeforeInput}
-        onFocus={onFocus}
-        onPaste={onPaste}
         onInput={emit}
         onBlur={emit}
-        onKeyUp={() => setActive(marksAtSelection(editorRef.current))}
-        onMouseUp={() => setActive(marksAtSelection(editorRef.current))}
       />
     </div>
   )

@@ -2,7 +2,7 @@
 // Reading the browser stores does not change or delete them.
 
 import { getImage, listImageIds, putImage } from './imageStore.js'
-import { normalizeDocument } from './model.js'
+import { collectImages, normalizeDocument } from './model.js'
 import { STORAGE_KEY, saveDocuments } from './storage.js'
 
 export const AUTO_BACKUP_MS = 5 * 60 * 1000
@@ -14,15 +14,7 @@ const textEncoder = new TextEncoder()
 
 function imageIdsInDocument(doc) {
   const ids = []
-  const images = [
-    ...(doc.coverImages || []),
-    ...(doc.completedImages || []),
-    ...(doc.bomImages || []),
-    doc.coverImage,
-    doc.completedImage,
-    ...(doc.steps || []).flatMap((step) => step.images || []),
-  ]
-  for (const image of images) {
+  for (const image of collectImages(doc)) {
     if (!image?.id) continue
     ids.push(String(image.id))
     if (image.compositeId) ids.push(String(image.compositeId))
